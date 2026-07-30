@@ -5,6 +5,18 @@ import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from edumatch_utils import (
+    CLUSTER_MAPPING,
+    FEATURE_COLUMNS,
+    REGULATORY_DOCUMENTS,
+    RISK_RULES,
+    binary_choice,
+    clear_standing_message,
+    format_regulation_match,
+    normalize_profile,
+    risk_summary,
+)
+
 
 # =====================================================================
 # 📦 STEP 1: INITIALIZE PRE-TRAINED MACHINE LEARNING ASSETS
@@ -19,17 +31,7 @@ def load_analytics_assets():
         if hasattr(model, "feature_names_in_"):
             x_train_columns = list(model.feature_names_in_)
         else:
-            x_train_columns = [
-                "Grade_Avg_Sem1",
-                "Grade_Avg_Sem2",
-                "BAfoeg_Status",
-                "Fee_Arrears",
-                "Displaced_Status",
-                "Gender",
-                "Age_At_Enrollment",
-                "ECTS_Earned_Sem1",
-                "ECTS_Earned_Sem2",
-            ]
+            x_train_columns = list(FEATURE_COLUMNS)
     except FileNotFoundError:
         model, scaler, kmeans, x_train_columns = None, None, None, None
 
@@ -44,107 +46,26 @@ german_retention_model, scaler, kmeans, X_train_cols = load_analytics_assets()
 # =====================================================================
 class SemanticVectorRAG:
     def __init__(self):
-        self.documents = [
-            {
-                "id": "[PO-101]",
-                "title": "Academic Progression Standard (ECTS Baseline)",
-                "text": "Gemäß § 12 der Prüfungsordnung müssen Studierende bis zum Ende des zweiten Fachsemesters mindestens 30 ECTS-Punkte erbracht haben. Bei Unterschreitung dieser Schwelle von 15 ECTS pro Semester erfolgt eine automatische Einladung zur obligatorischen Studienberatung.",
-                "keywords": "low ects credit deficit academic warning failed modules progression minimum credit requirements fail",
-            },
-            {
-                "id": "[PO-102]",
-                "title": "Academic Probation & Exam Limitations",
-                "text": "Laut § 15 der Rahmenprüfungsordnung gefährdet ein Notendurchschnitt von schlechter als 4.0 in Hauptmodulen den Studienerfolg. Studierende geraten unter akademische Bewährung und müssen einen individuellen Studienverlaufsplan mit dem Prüfungsamt abstimmen.",
-                "keywords": "bad grades high grade point average probation fail academic risk exam struggles failure",
-            },
-            {
-                "id": "[PO-201]",
-                "title": "Structural Leave of Absence (Urlaubssemester)",
-                "text": "Laut § 18 der Immatrikulationsordnung können reife Studierende oder Erwerbstätige bei nachgewiesener Belastung ein Urlaubssemester beantragen. Während dieses Zeitraums ruhen die regulären ECTS-Fristen, wodurch eine Exmatrikulation wegen Fristüberschreitung abgewendet wird.",
-                "keywords": "mature student age older working employment adjustment break pause balancing life study",
-            },
-            {
-                "id": "[PO-202]",
-                "title": "Integration Support for Relocated/Displaced Students",
-                "text": "Nach § 5 des Landeshochschulgesetzes erhalten Studierende mit Fluchthintergrund oder Migrationshintergrund (Displaced Status) Zugang zu erweiterten Sprachzertifikatskursen und Härtefall-Fristverlängerungen bei Prüfungsfristen, um Integrationshemmnisse auszugleichen.",
-                "keywords": "displaced relocated relocation student immigrant refugee language barrier adjustment structural move",
-            },
-            {
-                "id": "[PO-301]",
-                "title": "BAföG Progress Verification & Formblatt 5",
-                "text": "Nach § 48 BAföG ist zum Ende des 4. Fachsemesters ein positiver Leistungsnachweis (Formblatt 5) vorzulegen. Eine frühzeitige Stabilisierung der ECTS-Zahlen im 1. und 2. Semester sichert den kontinuierlichen Erhalt der Bundesförderung und minimiert das Abbruchrisiko.",
-                "keywords": "bafoeg financial aid recipient state funding grant verification support grant suspension money loss",
-            },
-            {
-                "id": "[PO-302]",
-                "title": "Hardship Applications & Installment Deferrals",
-                "text": "Nach § 23 der Gebührenordnung führt ein Rückstand bei den Semesterbeiträgen zur Einleitung des Exmatrikulationsverfahrens. Betroffene Studierende können beim Studierendenwerk einen Härtefallantrag stellen, um eine Stundung oder Ratenzahlung der Rückstände zu vereinbaren.",
-                "keywords": "fee arrears debt unpaid tuition bursar money outstanding balance delinquency financial distress fees unpaid",
-            },
-            {
-                "id": "[PO-401]",
-                "title": "Diversity and Gender-Specific Family Extensions",
-                "text": "Gemäß § 21 der Gleichstellungsrichtlinie der Universität können Studierende mit Erziehungspflichten oder familiären Pflegeaufgaben alternative Prüfungsformen (Hausarbeiten statt Klausuren) beantragen, um geschlechtsspezifische Benachteiligungen im Studienverlauf zu reduzieren.",
-                "keywords": "gender female identity equality family balancing kids parental leave balance diversity equity",
-            },
-            {
-                "id": "[PO-501]",
-                "title": "Psychosocial Counseling Intervention (Mental Health)",
-                "text": "Bei extremen Diskrepanzen im Leistungsbild (z.B. hohe Noten im 1. Semester gefolgt von totalem ECTS-Einbruch im 2. Semester) verweist die Prüfungsordnung auf das psychosoziale Beratungsnetzwerk des Studierendenwerks zur Bewältigung von Prüfungsangst und Burnout.",
-                "keywords": "stress anxiety mental health drop performance discrepancy collapse dropout burn out overwhelm panic",
-            },
-        ]
-
+        self.documents = REGULATORY_DOCUMENTS
+        self.keywords_by_id = {doc["id"]: doc["keywords"] for doc in self.documents}
         self.corpus = [doc["keywords"] for doc in self.documents]
         self.vectorizer = TfidfVectorizer()
         self.vector_database = self.vectorizer.fit_transform(self.corpus)
 
     def query_vector_space(self, student_profile, threshold=0.10):
-        query_terms = []
-
-        ects_s1 = student_profile.get("ECTS_Earned_Sem1", 30)
-        ects_s2 = student_profile.get("ECTS_Earned_Sem2", 30)
-        grade_s1 = student_profile.get("Grade_Avg_Sem1", 2.0)
-        grade_s2 = student_profile.get("Grade_Avg_Sem2", 2.0)
-
-        if (ects_s1 + ects_s2) < 40 or ects_s2 < 15:
-            query_terms.append(
-                "low ects credit deficit warning failed progression minimum credit requirements fail"
-            )
-        if grade_s1 > 3.5 or grade_s2 > 3.5:
-            query_terms.append(
-                "bad grades high grade point average probation fail academic risk exam struggles failure"
-            )
-        if ects_s1 >= 30 and ects_s2 <= 15:
-            query_terms.append(
-                "stress anxiety mental health drop performance discrepancy collapse dropout burn out overwhelm"
-            )
-        if student_profile.get("Age_At_Enrollment", 22) > 26:
-            query_terms.append(
-                "mature student age older working employment adjustment break pause balancing life study"
-            )
-        if student_profile.get("Fee_Arrears", 0) == 1:
-            query_terms.append(
-                "fee arrears debt unpaid tuition bursar money outstanding balance delinquency financial distress fees unpaid"
-            )
-        if student_profile.get("BAfoeg_Status", 0) == 1:
-            query_terms.append(
-                "bafoeg financial aid recipient state funding grant verification support grant suspension money loss"
-            )
-        if student_profile.get("Displaced_Status", 0) == 1:
-            query_terms.append(
-                "displaced relocated relocation student immigrant refugee language barrier adjustment structural move"
-            )
-        if student_profile.get("Gender", 0) == 0:
-            query_terms.append(
-                "gender female identity equality family balancing kids parental leave balance diversity equity"
-            )
+        profile = normalize_profile(student_profile)
+        query_terms = [
+            self.keywords_by_id[doc_id]
+            for doc_id, matches in RISK_RULES
+            if matches(profile)
+        ]
 
         if not query_terms:
-            return ":green[**✅ Clear Standing: No critical regulatory anomalies vector-matched.**]"
+            return clear_standing_message(
+                "No critical regulatory anomalies vector-matched."
+            )
 
-        combined_query = " ".join(query_terms)
-        query_vector = self.vectorizer.transform([combined_query])
+        query_vector = self.vectorizer.transform([" ".join(query_terms)])
         similarity_scores = cosine_similarity(
             query_vector, self.vector_database
         ).flatten()
@@ -153,19 +74,13 @@ class SemanticVectorRAG:
         match_count = 1
         for idx, score in enumerate(similarity_scores):
             if score >= threshold:
-                doc = self.documents[idx]
-                # 🎯 HIGHLIGHTED COLORING: Bold text tags and color-styled code identifiers
-                results += f"📄 **[{match_count}]** :red[**{doc['id']}**] **{doc['title']}** *(Vector Match Score: {score:.2f})*\n\n"
-                results += (
-                    f"&nbsp;&nbsp;&nbsp;&nbsp;**Regulatory Context:** {doc['text']}\n\n"
+                results += format_regulation_match(
+                    match_count, self.documents[idx], score
                 )
-                results += "--- \n\n"
                 match_count += 1
 
-        return (
-            results
-            if results
-            else ":green[**✅ Clear Standing: Similarity values fell below tracking threshold.**]"
+        return results or clear_standing_message(
+            "Similarity values fell below tracking threshold."
         )
 
 
@@ -238,10 +153,10 @@ with col2:
                 {
                     "Grade_Avg_Sem1": grade_s1,
                     "Grade_Avg_Sem2": grade_s2,
-                    "BAfoeg_Status": 1 if bafoeg == "Yes (Recipient)" else 0,
-                    "Fee_Arrears": 1 if arrears == "Yes (Delinquent)" else 0,
-                    "Displaced_Status": 1 if displaced == "Yes" else 0,
-                    "Gender": 1 if gender == "Male" else 0,
+                    "BAfoeg_Status": binary_choice(bafoeg, "Yes (Recipient)"),
+                    "Fee_Arrears": binary_choice(arrears, "Yes (Delinquent)"),
+                    "Displaced_Status": binary_choice(displaced, "Yes"),
+                    "Gender": binary_choice(gender, "Male"),
                     "Age_At_Enrollment": age,
                     "ECTS_Earned_Sem1": ects_s1,
                     "ECTS_Earned_Sem2": ects_s2,
@@ -262,12 +177,7 @@ with col2:
                 scaled_input = scaler.transform(input_data)
                 assigned_cluster = kmeans.predict(scaled_input)[0]
 
-                cluster_mapping = {
-                    0: "Cluster 0: Stabilized Academic Deficit (Financial Aid Cushioned)",
-                    1: "Cluster 1: Acute Academic Collapse (Severe Credit Deficit / Mature Students)",
-                    2: "Cluster 2: Latent Socioeconomic Risk (High Grades, Unpaid Semester Fees)",
-                }
-                cluster_name = cluster_mapping.get(
+                cluster_name = CLUSTER_MAPPING.get(
                     assigned_cluster, "Unknown Cluster Profile"
                 )
 
@@ -276,17 +186,8 @@ with col2:
                     student_profile_dict
                 )
 
-            status_indicator = (
-                "🔴 CRITICAL RISK" if risk_probability > 0.5 else "🟢 STABLE STATUS"
-            )
-            if risk_probability > 0.5:
-                st.error(
-                    f"**Operational Status:** {status_indicator}\n\n**Calculated Exmatriculation Probability:** {risk_probability:.0%}"
-                )
-            else:
-                st.success(
-                    f"**Operational Status:** {status_indicator}\n\n**Calculated Exmatriculation Probability:** {risk_probability:.0%}"
-                )
+            is_critical, summary = risk_summary(risk_probability)
+            (st.error if is_critical else st.success)(summary)
 
             st.info(f"**🧭 Assigned Intervention Cohort:**\n\n{cluster_name}")
 
