@@ -13,3 +13,15 @@ pinned: false
 
 This repository hosts the Streamlit application for the EduMatch predictive analytics framework.
 https://the-edumatch-app-jfjmgyjicvukktsptdtoxt.streamlit.app/
+
+## Layout
+
+- `the-edumatch-app.py` — Streamlit presentation layer (form inputs and result rendering).
+- `edumatch_core.py` — framework-agnostic analytics: model loading, feature encoding, risk labelling and the TF-IDF regulation retrieval engine.
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest --cov=edumatch_core --cov-report=term-missing
+```
