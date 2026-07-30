@@ -1,3 +1,7 @@
+import logging
+import warnings
+from pathlib import Path
+
 import streamlit as st
 import numpy as np
 import pandas as pd
@@ -5,38 +9,73 @@ import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+MODEL_DIR = Path("models")
+MODEL_PATHS = {
+    "model": MODEL_DIR / "german_retention_model.pkl",
+    "scaler": MODEL_DIR / "scaler.pkl",
+    "kmeans": MODEL_DIR / "kmeans_model.pkl",
+}
+
+DEFAULT_FEATURE_COLUMNS = [
+    "Grade_Avg_Sem1",
+    "Grade_Avg_Sem2",
+    "BAfoeg_Status",
+    "Fee_Arrears",
+    "Displaced_Status",
+    "Gender",
+    "Age_At_Enrollment",
+    "ECTS_Earned_Sem1",
+    "ECTS_Earned_Sem2",
+]
+
 
 # =====================================================================
 # 📦 STEP 1: INITIALIZE PRE-TRAINED MACHINE LEARNING ASSETS
 # =====================================================================
 @st.cache_resource
 def load_analytics_assets():
-    try:
-        model = joblib.load("models/german_retention_model.pkl")
-        scaler = joblib.load("models/scaler.pkl")
-        kmeans = joblib.load("models/kmeans_model.pkl")
+    """Load the pickled pipeline assets.
 
-        if hasattr(model, "feature_names_in_"):
-            x_train_columns = list(model.feature_names_in_)
-        else:
-            x_train_columns = [
-                "Grade_Avg_Sem1",
-                "Grade_Avg_Sem2",
-                "BAfoeg_Status",
-                "Fee_Arrears",
-                "Displaced_Status",
-                "Gender",
-                "Age_At_Enrollment",
-                "ECTS_Earned_Sem1",
-                "ECTS_Earned_Sem2",
-            ]
-    except FileNotFoundError:
-        model, scaler, kmeans, x_train_columns = None, None, None, None
+    Returns an ``(assets, error, load_warnings)`` triple where ``assets`` is
+    ``None`` when the pipeline cannot be used and ``error`` describes why, so
+    the UI can report the concrete cause instead of failing silently.
+    """
+    missing = [str(path) for path in MODEL_PATHS.values() if not path.is_file()]
+    if missing:
+        error = "Missing machine learning asset file(s): " + ", ".join(sorted(missing))
+        logger.error(error)
+        return None, error, []
 
-    return model, scaler, kmeans, x_train_columns
+    assets = {}
+    load_warnings = []
+    for name, path in MODEL_PATHS.items():
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                assets[name] = joblib.load(path)
+        except Exception as exc:
+            error = f"Failed to load '{path}': {type(exc).__name__}: {exc}"
+            logger.exception("Could not deserialize asset %s", path)
+            return None, error, load_warnings
+
+        for entry in caught:
+            message = f"{path}: {entry.category.__name__}: {entry.message}"
+            logger.warning(message)
+            load_warnings.append(message)
+
+    model = assets["model"]
+    feature_names = getattr(model, "feature_names_in_", None)
+    assets["columns"] = (
+        list(feature_names) if feature_names is not None else list(DEFAULT_FEATURE_COLUMNS)
+    )
+
+    return assets, None, load_warnings
 
 
-german_retention_model, scaler, kmeans, X_train_cols = load_analytics_assets()
+analytics_assets, analytics_load_error, analytics_load_warnings = load_analytics_assets()
 
 
 # =====================================================================
@@ -171,10 +210,15 @@ class SemanticVectorRAG:
 
 @st.cache_resource
 def load_semantic_rag():
-    return SemanticVectorRAG()
+    """Build the RAG engine, reporting initialization failures to the caller."""
+    try:
+        return SemanticVectorRAG(), None
+    except Exception as exc:
+        logger.exception("Could not initialize the semantic RAG engine")
+        return None, f"Regulatory matching engine unavailable: {type(exc).__name__}: {exc}"
 
 
-semantic_rag_engine = load_semantic_rag()
+semantic_rag_engine, semantic_rag_error = load_semantic_rag()
 
 
 # =====================================================================
@@ -249,32 +293,61 @@ with col2:
             ]
         )
 
-        if X_train_cols is not None:
-            input_data = input_data[X_train_cols]
+        if analytics_assets is None:
+            st.warning(
+                "⚠️ Baseline pipeline configurations unavailable, so no risk score could be "
+                "calculated. Please ensure your machine learning asset files (.pkl) are pushed "
+                "under the /models directory to activate real-time analytics."
+            )
+            if analytics_load_error:
+                st.error(f"**Pipeline load error:** {analytics_load_error}")
+        else:
+            for load_warning in analytics_load_warnings:
+                st.warning(f"⚠️ **Asset load warning:** {load_warning}")
 
-        if german_retention_model is not None:
-            with st.spinner(
-                "Processing performance metrics through neural matrices..."
-            ):
-                risk_probability = german_retention_model.predict_proba(input_data)[0][
-                    1
-                ]
-                scaled_input = scaler.transform(input_data)
-                assigned_cluster = kmeans.predict(scaled_input)[0]
-
-                cluster_mapping = {
-                    0: "Cluster 0: Stabilized Academic Deficit (Financial Aid Cushioned)",
-                    1: "Cluster 1: Acute Academic Collapse (Severe Credit Deficit / Mature Students)",
-                    2: "Cluster 2: Latent Socioeconomic Risk (High Grades, Unpaid Semester Fees)",
-                }
-                cluster_name = cluster_mapping.get(
-                    assigned_cluster, "Unknown Cluster Profile"
+            expected_columns = analytics_assets["columns"]
+            missing_columns = [
+                column for column in expected_columns if column not in input_data.columns
+            ]
+            if missing_columns:
+                message = (
+                    "Model expects feature column(s) the dashboard does not provide: "
+                    + ", ".join(missing_columns)
                 )
+                logger.error(message)
+                st.error(f"**Input schema mismatch:** {message}")
+                st.stop()
 
-                student_profile_dict = input_data.iloc[0].to_dict()
-                rag_output = semantic_rag_engine.query_vector_space(
-                    student_profile_dict
+            input_data = input_data[expected_columns]
+
+            try:
+                with st.spinner(
+                    "Processing performance metrics through neural matrices..."
+                ):
+                    risk_probability = analytics_assets["model"].predict_proba(
+                        input_data
+                    )[0][1]
+                    scaled_input = analytics_assets["scaler"].transform(input_data)
+                    assigned_cluster = analytics_assets["kmeans"].predict(scaled_input)[
+                        0
+                    ]
+            except Exception as exc:
+                logger.exception("Prediction pipeline failed for input %s", input_data)
+                st.error(
+                    "❌ **Risk calculation failed.** The prediction pipeline raised "
+                    f"`{type(exc).__name__}: {exc}`. Verify that the .pkl assets under /models "
+                    "were trained on the feature schema used by this dashboard."
                 )
+                st.stop()
+
+            cluster_mapping = {
+                0: "Cluster 0: Stabilized Academic Deficit (Financial Aid Cushioned)",
+                1: "Cluster 1: Acute Academic Collapse (Severe Credit Deficit / Mature Students)",
+                2: "Cluster 2: Latent Socioeconomic Risk (High Grades, Unpaid Semester Fees)",
+            }
+            cluster_name = cluster_mapping.get(
+                assigned_cluster, f"Unknown Cluster Profile (raw label: {assigned_cluster})"
+            )
 
             status_indicator = (
                 "🔴 CRITICAL RISK" if risk_probability > 0.5 else "🟢 STABLE STATUS"
@@ -294,11 +367,21 @@ with col2:
             st.markdown(
                 "### **Vector-Matched Examination Regulations (Prüfungsordnung)**"
             )
-            st.markdown(rag_output, unsafe_allow_html=True)
-        else:
-            st.warning(
-                "⚠️ Baseline pipeline configurations missing. Please ensure your machine learning asset files (.pkl) are pushed under the /models directory to activate real-time analytics."
-            )
+            if semantic_rag_engine is None:
+                st.error(f"⚠️ {semantic_rag_error}")
+            else:
+                try:
+                    rag_output = semantic_rag_engine.query_vector_space(
+                        input_data.iloc[0].to_dict()
+                    )
+                except Exception as exc:
+                    logger.exception("Regulatory vector matching failed")
+                    st.error(
+                        "⚠️ **Regulatory matching failed.** "
+                        f"`{type(exc).__name__}: {exc}` — the risk score above is still valid."
+                    )
+                else:
+                    st.markdown(rag_output, unsafe_allow_html=True)
     else:
         st.info(
             "💡 Adjust student parameter attributes inside the sidebar panel and click **'Calculate Risk & Match Regulations'** to process diagnostic indicators."
