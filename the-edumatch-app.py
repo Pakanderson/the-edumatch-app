@@ -5,6 +5,8 @@ import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+st.set_page_config(page_title="EduMatch Dashboard", page_icon="🎓", layout="wide")
+
 
 # =====================================================================
 # 📦 STEP 1: INITIALIZE PRE-TRAINED MACHINE LEARNING ASSETS
@@ -180,8 +182,6 @@ semantic_rag_engine = load_semantic_rag()
 # =====================================================================
 # 🎨 STEP 3: STREAMLIT FRONT-END UI LAYOUT WITH FORM SYSTEM
 # =====================================================================
-st.set_page_config(page_title="EduMatch Dashboard", page_icon="🎓", layout="wide")
-
 st.title(
     "EduMatch: Predictive Student Retention Pipeline With Advisor Decision Dashboard"
 )
@@ -294,7 +294,7 @@ with col2:
             st.markdown(
                 "### **Vector-Matched Examination Regulations (Prüfungsordnung)**"
             )
-            st.markdown(rag_output, unsafe_allow_html=True)
+            st.markdown(rag_output)
         else:
             st.warning(
                 "⚠️ Baseline pipeline configurations missing. Please ensure your machine learning asset files (.pkl) are pushed under the /models directory to activate real-time analytics."
