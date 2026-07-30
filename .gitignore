@@ -18,3 +18,7 @@ venv/
 .streamlit/
 .gradio/
 secret.toml
+
+# Coverage artifacts
+.coverage
+htmlcov/
