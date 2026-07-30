@@ -294,7 +294,7 @@ with col2:
             st.markdown(
                 "### **Vector-Matched Examination Regulations (Prüfungsordnung)**"
             )
-            st.markdown(rag_output, unsafe_allow_html=True)
+            st.markdown(rag_output)
         else:
             st.warning(
                 "⚠️ Baseline pipeline configurations missing. Please ensure your machine learning asset files (.pkl) are pushed under the /models directory to activate real-time analytics."
