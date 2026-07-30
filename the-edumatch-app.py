@@ -5,6 +5,8 @@ import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+st.set_page_config(page_title="EduMatch Dashboard", page_icon="🎓", layout="wide")
+
 
 # =====================================================================
 # 📦 STEP 1: INITIALIZE PRE-TRAINED MACHINE LEARNING ASSETS
@@ -180,8 +182,6 @@ semantic_rag_engine = load_semantic_rag()
 # =====================================================================
 # 🎨 STEP 3: STREAMLIT FRONT-END UI LAYOUT WITH FORM SYSTEM
 # =====================================================================
-st.set_page_config(page_title="EduMatch Dashboard", page_icon="🎓", layout="wide")
-
 st.title(
     "EduMatch: Predictive Student Retention Pipeline With Advisor Decision Dashboard"
 )
